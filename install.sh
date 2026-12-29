@@ -62,13 +62,41 @@ verify_sha256() {
 
 TARGET="$(detect_target)"
 
+resolve_latest_tag() {
+    # Prefer the web redirect on github.com to avoid unauthenticated api.github.com
+    # rate limits (60 req/hr per IP) and proxies that restrict api.github.com.
+    location="$(curl -fsSI "https://github.com/${REPO}/releases/latest" 2>/dev/null \
+        | tr -d '\r' \
+        | sed -n 's/^[Ll]ocation:[[:space:]]*//p' \
+        | head -n 1 || true)"
+    case "$location" in
+        */releases/tag/*)
+            printf '%s\n' "${location##*/releases/tag/}"
+            return 0
+            ;;
+    esac
+
+    effective_url="$(curl -fsSL -o /dev/null -w '%{url_effective}' \
+        "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
+    case "$effective_url" in
+        */releases/tag/*)
+            printf '%s\n' "${effective_url##*/releases/tag/}"
+            return 0
+            ;;
+    esac
+
+    api_json="$(curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: open-design-installer" \
+        "https://api.github.com/repos/${REPO}/releases/latest")"
+    printf '%s\n' "$api_json" \
+        | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
+        | head -n 1
+}
+
 if [ -n "$REQUESTED_VERSION" ]; then
     TAG="$REQUESTED_VERSION"
 else
     echo "Fetching latest release from $REPO..."
-    API_JSON="$(curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: open-design-installer" \
-        "https://api.github.com/repos/$REPO/releases/latest")"
-    TAG="$(printf '%s\n' "$API_JSON" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+    TAG="$(resolve_latest_tag)"
     if [ -z "$TAG" ]; then
         echo "Error: could not determine latest release tag from $REPO." >&2
         exit 1
